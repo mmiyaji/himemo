@@ -4307,8 +4307,9 @@ class NoteEditorDraftStore {
           secretKey: key,
         );
         if (oldKey != null &&
-            !identical(await _keyForVault(oldVaultId), oldKey))
+            !identical(await _keyForVault(oldVaultId), oldKey)) {
           return;
+        }
         if (!identical(await _keyForVault(snapshot.vaultId), key)) return;
         await prefs.setString(
           storageKey,
