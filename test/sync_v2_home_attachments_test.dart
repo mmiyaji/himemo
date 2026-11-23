@@ -107,6 +107,7 @@ void main() {
       expect(edited.attachments, note.attachments);
       final drafts = container.read(noteEditorDraftStoreProvider);
       await drafts.save(
+        drafts.newRecordKey(),
         NoteEditorDraftSnapshot(
           createdAt: DateTime.utc(2026),
           isPinned: false,
@@ -118,9 +119,9 @@ void main() {
           richBlocks: const [],
         ),
       );
-      expect((await drafts.load())?.quickContent, 'private draft');
+      expect((await drafts.load(privateId))?.snapshot.quickContent, 'private draft');
       workspace.lockPrivate();
-      expect(await drafts.load(), isNull);
+      expect(await drafts.load(privateId), isNull);
       await expectLater(
         files.readAttachment(
           edited.attachments.single.filePath!,

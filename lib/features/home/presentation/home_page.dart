@@ -35,6 +35,9 @@ import '../../../app/diagnostic_log.dart';
 import '../../../app/app_flavor.dart';
 import '../../../app/audit_log.dart';
 import '../../sync/data/sync_v2_attachment_store.dart';
+import '../../sync/data/sync_v2_note_repository.dart' show SyncV2StaleNote;
+import '../../sync/presentation/sync_v2_note_store_provider.dart'
+    show noteStoreProvider, syncV2WorkspaceInitializationProvider;
 import '../../security/data/authentication_throttle.dart';
 import '../../sync/presentation/sync_v2_workspace.dart';
 import '../../sync/presentation/sync_v2_device_security_settings.dart';

@@ -95,6 +95,27 @@ void main() {
     );
     final valid = record.toJson();
     expect(SyncV2WrappedProfileKey.fromJson(valid).toJson(), valid);
+    final legacy = {
+      'format': SyncV2WrappedProfileKey.format,
+      'version': 2,
+      'mode': 'admin-only',
+      'profileId': 'p',
+      'keyId': 'k',
+      'adminWrap': wrap,
+    };
+    expect(SyncV2WrappedProfileKey.legacyAdminOnlyProfileId(legacy), 'p');
+    expect(SyncV2WrappedProfileKey.legacyAdminOnlyProfileId(valid), isNull);
+    expect(() => SyncV2WrappedProfileKey.fromJson(legacy), throwsFormatException);
+    for (final invalid in [
+      {...legacy, 'extra': true},
+      {...legacy, 'adminWrap': 'broken'},
+      {...legacy, 'keyId': ''},
+    ]) {
+      expect(
+        () => SyncV2WrappedProfileKey.legacyAdminOnlyProfileId(invalid),
+        throwsFormatException,
+      );
+    }
     for (final field in [
       'format',
       'version',

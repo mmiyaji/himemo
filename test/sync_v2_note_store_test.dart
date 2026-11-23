@@ -229,6 +229,78 @@ void main() {
     );
   });
 
+  test('an open editor keeps its original head across reloads', () async {
+    final store = newStore();
+    final base = await store.saveOne(_note('shared'));
+    final peer = newStore();
+    await peer.load(fallbackNotes: []);
+    final remote = base.copyWith(body: 'Edited on another device');
+    await peer.saveOne(remote);
+    final current = (await store.load(fallbackNotes: [])).single;
+    // Even serializing the same fields into a new head invalidates older
+    // editor bases. Payload equality alone is not a revision token.
+    await peer.saveOne(remote);
+    final latest = (await store.load(fallbackNotes: [])).single;
+    // A full persist may include an unchanged UI object from an earlier read.
+    await store.save([current]);
+    for (final old in [base, current]) {
+      await expectLater(
+        store.saveEdited(old.copyWith(title: 'My title'), base: old),
+        throwsA(isA<SyncV2StaleNote>()),
+      );
+    }
+    // A refresh with no new head must leave the editor usable.
+    await store.load(fallbackNotes: []);
+    await store.saveEdited(latest.copyWith(title: 'My title'), base: latest);
+    final saved = (await peer.load(fallbackNotes: [])).single;
+    expect(saved.title, 'My title');
+    expect(saved.body, remote.body);
+  });
+
+  test('malformed attachment references isolate only their own notes', () async {
+    final store = newStore();
+    final healthy = await store.saveOne(_note('healthy'));
+    final invalid = <Object>[
+      {'unexpected': []},
+      [null],
+      [<String, Object?>{}],
+    ];
+    for (var i = 0; i < invalid.length; i++) {
+      final id = 'note_bad_$i';
+      await repository.save(
+        generationId: 'g',
+        profileId: _normalId,
+        noteId: id,
+        changeId: 'invalid_$i',
+        expectedHeadIds: {},
+        profileKey: normal,
+        syncKey: sync,
+        body: {
+          'type': 'note',
+          'note': _note(id, vaultId: _normalId).toJson(),
+          'attachments': invalid[i],
+        },
+      );
+    }
+    expect(await store.load(fallbackNotes: []), [healthy]);
+    expect(store.unreadableNoteCount(['everyday']), invalid.length);
+    expect(store.unreadableNoteCount([_privateId]), 0);
+    await store.save([healthy.copyWith(body: 'still writable')]);
+    expect((await store.load(fallbackNotes: [])).single.body, 'still writable');
+    for (var i = 0; i < invalid.length; i++) {
+      await expectLater(store.saveOne(_note('bad_$i')), throwsA(isA<SyncV2StaleNote>()));
+      final preserved = await repository.readNote(
+        generationId: 'g',
+        profileId: _normalId,
+        noteId: 'note_bad_$i',
+        profileKey: normal,
+        syncKey: sync,
+      );
+      expect(preserved.headIds, {'invalid_$i'});
+      expect(preserved.versions.single.body!['attachments'], invalid[i]);
+    }
+  });
+
   test('a stale note rolls back its new chunks and retries use stable draft identities', () async {
     final stores = await attachmentStores();
     await stores.notes.saveOne(_note('stale'));

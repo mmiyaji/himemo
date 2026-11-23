@@ -21,6 +21,7 @@ import '../../security/data/sync_v2_profile_keys.dart';
 import '../data/sync_v2_capture_service.dart';
 import '../data/sync_v2_attachment_service.dart';
 import '../data/sync_v2_enrollment_store.dart';
+import '../data/sync_v2_device_local_registration.dart';
 import '../data/sync_v2_device_transfer.dart';
 import '../data/sync_v2_generation_registration.dart';
 import '../data/sync_v2_header_codec.dart';
@@ -49,9 +50,14 @@ String syncV2EditableBody(NoteEntry note) {
 final syncV2WorkspaceProvider = Provider<SyncV2WorkspaceController>((ref) {
   final encryption = EncryptionService();
   final store = ref.read(secureKeyValueStoreProvider);
-  final enrollments = SyncV2EnrollmentStore(store);
+  final isDeviceLocal =
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  final local = isDeviceLocal ? SyncV2DeviceLocalRegistration(store) : null;
+  final enrollments = isDeviceLocal
+      ? SyncV2EnrollmentStore.deviceLocal(store)
+      : SyncV2EnrollmentStore(store);
   final headers = SyncV2HeaderCodec(encryption);
-  final inbox = SyncV2Inbox.open(headers);
+  final inbox = SyncV2Inbox.open(headers, queueForCloud: !isDeviceLocal);
   final workspace = SyncV2WorkspaceController(
     inbox: inbox,
     repository: SyncV2NoteRepository(
@@ -61,14 +67,17 @@ final syncV2WorkspaceProvider = Provider<SyncV2WorkspaceController>((ref) {
     ),
     store: store,
     enrollments: enrollments,
-    registrationTransport: SyncV2ICloudGenerationRegistrationTransport(
-      SyncV2ICloudTransport(accountId: ''),
-    ),
+    registrationTransport:
+        local ??
+        SyncV2ICloudGenerationRegistrationTransport(
+          SyncV2ICloudTransport(accountId: ''),
+        ),
     // Each operation is rebound to the checked account, never to an old account.
     registrationFactory: (account) => SyncV2GenerationRegistration(
-      SyncV2ICloudGenerationRegistrationTransport(
-        SyncV2ICloudTransport(accountId: account),
-      ),
+      local ??
+          SyncV2ICloudGenerationRegistrationTransport(
+            SyncV2ICloudTransport(accountId: account),
+          ),
       enrollments,
     ),
     syncOperation: () => SyncV2ICloudSession(
@@ -79,15 +88,19 @@ final syncV2WorkspaceProvider = Provider<SyncV2WorkspaceController>((ref) {
     settingsAdminAuthenticated: () =>
         ref.read(adminModeSessionControllerProvider),
     deviceAdminStore: SyncV2DeviceAdminStore(
-      FlutterSecureKeyValueStore(
-        iOptions: const IOSOptions(
-          accountName: 'org.ruhenheim.himemo.sync_v2_device_admin',
-          accessibility: KeychainAccessibility.unlocked_this_device,
-        ),
-      ),
+      isDeviceLocal
+          ? store
+          : FlutterSecureKeyValueStore(
+              iOptions: const IOSOptions(
+                accountName: 'org.ruhenheim.himemo.sync_v2_device_admin',
+                accessibility: KeychainAccessibility.unlocked_this_device,
+              ),
+            ),
       installationId: _syncV2AdminInstallationId,
     ),
-    supported: !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS,
+    supported:
+        isDeviceLocal || (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS),
+    automaticSync: !isDeviceLocal,
   );
   // Home's admin controller reads this provider. Listening to that controller
   // here creates a Riverpod dependency cycle, even though its build is trivial.
@@ -345,6 +358,8 @@ class SyncV2WorkspaceController extends ChangeNotifier {
   registrationFactory;
   final Future<SyncV2ICloudProgress> Function() syncOperation;
   final bool supported;
+  bool get isDeviceLocal =>
+      registrationTransport is SyncV2DeviceLocalRegistration;
   final _encryption = EncryptionService();
   Timer? _timer;
   Future<void> _tail = Future.value();
@@ -359,6 +374,7 @@ class SyncV2WorkspaceController extends ChangeNotifier {
   final _private = <String, SyncV2UnlockedProfile>{};
   List<SyncV2WorkspaceNote> notes = [];
   List<SyncV2WorkspaceProfile> profileConflicts = [];
+  int legacyProfileCount = 0;
   List<({String id, String phase, String reason, int attempts, int? retryAt})>
   failures = [];
   bool get adminUnlocked => _admin != null;
@@ -515,6 +531,17 @@ class SyncV2WorkspaceController extends ChangeNotifier {
   Future<void> _initialize() async {
     if (!supported) return;
     _paused = false;
+    if (registrationTransport case final SyncV2DeviceLocalRegistration local) {
+      if (registered) return;
+      final normal = await local.open(enrollments, deviceAdminStore);
+      try {
+        await _attach(normal, account: SyncV2DeviceLocalRegistration.account);
+      } catch (_) {
+        revokeSession();
+        rethrow;
+      }
+      return;
+    }
     try {
       biometricsAvailable = await biometrics.isAvailable();
     } catch (_) {
@@ -582,13 +609,15 @@ class SyncV2WorkspaceController extends ChangeNotifier {
     registered = false;
     hasPending = false;
     _paused = false;
-    await store.write('security.sync_v2.current_account', accountId!);
+    if (!isDeviceLocal) {
+      await store.write('security.sync_v2.current_account', accountId!);
+    }
     if (_paused || _disposed || attachedEpoch != _epoch) {
       throw const SyncV2WorkspaceException('locked');
     }
     registered = true;
     lastSyncCompletedAt = null;
-    syncError = null;
+    _syncError = null;
     await _reloadNotes();
     if (_paused || _disposed) throw const SyncV2WorkspaceException('locked');
   }
@@ -605,6 +634,7 @@ class SyncV2WorkspaceController extends ChangeNotifier {
     bool useBiometrics = false,
   }) => _run(() async {
     if (!supported ||
+        isDeviceLocal ||
         registered ||
         (!useBiometrics &&
             (adminPassword == null ||
@@ -813,6 +843,7 @@ class SyncV2WorkspaceController extends ChangeNotifier {
     }
     _private.clear();
     profileConflicts = [];
+    legacyProfileCount = 0;
     _admin?.destroy();
     _admin = null;
     _adminFromSettings = false;
@@ -844,7 +875,7 @@ class SyncV2WorkspaceController extends ChangeNotifier {
     registered = false;
     hasPending = false;
     lastSyncCompletedAt = null;
-    syncError = null;
+    _syncError = null;
     biometricEnabled = false;
     adminPasswordConfigured = false;
     failures = [];
@@ -1232,7 +1263,7 @@ class SyncV2WorkspaceController extends ChangeNotifier {
   Future<void> _refreshAdminProfiles(SecretKey admin, int epoch) async {
     final unlocked = await _catalog.unlockAdmin(admin);
     try {
-      final conflicts = await _catalog.conflictNames(admin);
+      final issues = await _catalog.adminCatalogIssues(admin);
       if (_epoch != epoch || _disposed || _paused) {
         throw const SyncV2WorkspaceException('locked');
       }
@@ -1244,8 +1275,9 @@ class SyncV2WorkspaceController extends ChangeNotifier {
       if (!_private.containsKey(selectedProfileId)) {
         selectedProfileId = _normal?.profileId;
       }
+      legacyProfileCount = issues.legacyCount;
       profileConflicts = [
-        for (final entry in conflicts.entries)
+        for (final entry in issues.conflictNames.entries)
           SyncV2WorkspaceProfile(entry.key, entry.value),
       ];
     } catch (_) {
@@ -2010,20 +2042,28 @@ class SyncV2WorkspaceController extends ChangeNotifier {
     });
   }
 
-  Future<void> syncNow() => _run(_sync);
+  Future<void> syncNow({bool retryPublications = false}) =>
+      _run(() => _sync(retryPublications: retryPublications));
   bool syncing = false;
-  String? syncError;
+  String? _syncError;
+  bool get _publicationBlocked =>
+      failures.any((failure) => failure.phase == 'publication');
+  String? get syncError =>
+      _syncError ?? (_publicationBlocked ? 'publication_blocked' : null);
   DateTime? lastSyncCompletedAt;
 
-  Future<void> _sync() async {
-    if (!registered) return;
+  Future<void> _sync({bool retryPublications = false}) async {
+    if (!registered || isDeviceLocal) return;
     syncing = true;
-    syncError = null;
+    _syncError = null;
     _notify();
     final epoch = _epoch;
     try {
-      await _syncChanges();
+      await _syncChanges(retryPublications: retryPublications);
       if (_epoch == epoch && !_paused && !_disposed && registered) {
+        if (_publicationBlocked) {
+          throw const SyncV2WorkspaceException('publication_blocked');
+        }
         lastSyncCompletedAt = DateTime.now();
       }
     } catch (failure) {
@@ -2031,7 +2071,7 @@ class SyncV2WorkspaceController extends ChangeNotifier {
           failure is SyncV2WorkspaceException &&
           (failure.code == 'locked' || failure.code == 'closed');
       if (!cancelled) {
-        syncError = failure is SyncV2WorkspaceException
+        _syncError = failure is SyncV2WorkspaceException
             ? failure.code
             : 'sync_failed';
       }
@@ -2042,7 +2082,7 @@ class SyncV2WorkspaceController extends ChangeNotifier {
     }
   }
 
-  Future<void> _syncChanges() async {
+  Future<void> _syncChanges({required bool retryPublications}) async {
     final epoch = _epoch;
     // Verify before doing any work; cached offline access never grants sync.
     if (await registrationTransport.readCurrentAccountId() != accountId) {
@@ -2051,6 +2091,20 @@ class SyncV2WorkspaceController extends ChangeNotifier {
       throw const SyncV2WorkspaceException('account_changed');
     }
     if (_epoch != epoch || _paused || _disposed || !registered) return;
+    if (retryPublications) {
+      final generation = generationId!;
+      await inbox.transaction(() async {
+        for (final failure in await inbox.readFailures(generation)) {
+          if (failure.phase == 'publication') {
+            await inbox.retryPublication(
+              generationId: generation,
+              recordId: failure.id,
+            );
+          }
+        }
+      });
+      if (_epoch != epoch || _paused || _disposed || !registered) return;
+    }
     for (var page = 0; page < 20; page++) {
       final progress = await syncOperation();
       if (_epoch != epoch || _paused || _disposed || !registered) return;
@@ -2174,6 +2228,9 @@ class SyncV2WorkspaceController extends ChangeNotifier {
 
   Future<({String syncCode, String? adminCode})> showRecoveryCodes() =>
       _run(() async {
+        if (isDeviceLocal) {
+          throw const SyncV2WorkspaceException('sync_unavailable');
+        }
         final epoch = _epoch;
         final sync = await _registration.exportRecoveryCode(
           accountId: accountId!,

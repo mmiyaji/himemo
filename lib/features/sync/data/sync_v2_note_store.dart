@@ -69,12 +69,25 @@ class SyncV2NoteStore implements NoteStore {
   /// Last known heads per v2 note id, used for compare-and-swap writes.
   final _heads = <String, Set<String>>{};
 
+  // Keep the authenticated revision with each immutable note handed to an
+  // editor. Reloading the list must not advance an already-open editor.
+  final _editVersions = Expando<({String generation, String head})>();
+
   /// Last written or loaded note JSON per v2 note id.
   final _known = <String, ({String vaultId, String json})>{};
 
   /// v2 note ids with concurrent heads or bodies not yet downloaded. Writing
   /// them would silently discard versions the user has not seen.
   final _unresolved = <String>{};
+  final _unreadableByVault = <String, int>{};
+
+  @override
+  int unreadableNoteCount(Iterable<String> visibleVaultIds) =>
+      visibleVaultIds.fold(
+        0,
+        (count, id) => count + (_unreadableByVault[id] ?? 0),
+      );
+
   final _references = <String, List<SyncV2AttachmentReference>>{};
   // Editors may retain a local draft path after a successful save. Only publish
   // aliases after the transaction commits; generation/profile scopes forbid reuse across locks.
@@ -186,6 +199,7 @@ class SyncV2NoteStore implements NoteStore {
     required List<NoteEntry> fallbackNotes,
   }) => _serial(() async {
     final session = _session();
+    _unreadableByVault.clear();
     if (session == null) return fallbackNotes;
     _heads.clear();
     _unresolved.clear();
@@ -236,13 +250,22 @@ class SyncV2NoteStore implements NoteStore {
         if (unresolved) {
           _unresolved.add(snapshot.key);
         }
-        _references[snapshot.key] = [
-          for (final raw in (selectedBody?['attachments'] as List? ?? const []))
-            SyncV2AttachmentReference.fromJson(
-              Map<String, dynamic>.from(raw as Map),
-            ),
-        ];
+        try {
+          _references[snapshot.key] = _attachmentReferences(selectedBody!);
+        } on FormatException {
+          // Keep the immutable history intact. Omitted records are not put
+          // in _known, so saving the healthy notes cannot tombstone them.
+          _unresolved.add(snapshot.key);
+          _unreadableByVault.update(vaultId, (n) => n + 1, ifAbsent: () => 1);
+          continue;
+        }
         _heads[snapshot.key] = snapshot.value.headIds;
+        if (!unresolved) {
+          _editVersions[note] = (
+            generation: session.generationId,
+            head: snapshot.value.headIds.single,
+          );
+        }
         _known[snapshot.key] = (
           vaultId: vaultId,
           json: jsonEncode(note.toJson()),
@@ -252,6 +275,20 @@ class SyncV2NoteStore implements NoteStore {
     }
     return loaded;
   });
+
+  List<SyncV2AttachmentReference> _attachmentReferences(
+    Map<String, Object?> body,
+  ) {
+    final raw = body['attachments'] ?? const [];
+    if (raw is! List) throw const FormatException('Invalid note attachments');
+    return [
+      for (final value in raw)
+        if (value is Map<String, dynamic>)
+          SyncV2AttachmentReference.fromJson(value)
+        else
+          throw const FormatException('Invalid note attachment'),
+    ];
+  }
 
   Future<SyncV2NoteSnapshot> readConflict(NoteEntry note) {
     final session = _requireSession();
@@ -292,6 +329,7 @@ class SyncV2NoteStore implements NoteStore {
     if (parsed.id != id || parsed.vaultId != profileId) {
       throw const FormatException('Invalid conflict note identity');
     }
+    _attachmentReferences(body);
     return parsed;
   }
 
@@ -535,11 +573,13 @@ class SyncV2NoteStore implements NoteStore {
       return (note: normalized, head: change.id);
     }
 
-    final saved = attachmentService == null
-        ? await commit()
-        : await attachmentService!.inbox.transaction(commit);
+    final saved = await repository.transaction(commit);
     _draftReferences.addAll(pendingAliases);
     _heads[id] = {saved.head};
+    _editVersions[saved.note] = (
+      generation: session.generationId,
+      head: saved.head,
+    );
     _known[id] = (vaultId: note.vaultId, json: jsonEncode(saved.note.toJson()));
     _references[id] = refs.values.toList();
     return saved.note;
@@ -571,6 +611,27 @@ class SyncV2NoteStore implements NoteStore {
       _serial(() => _write(_requireSession(), note));
 
   @override
+  Future<NoteEntry> saveEdited(NoteEntry note, {required NoteEntry base}) =>
+      _serial(() {
+        final session = _requireSession();
+        final id = v2NoteId(note.id);
+        final version = _editVersions[base];
+        final heads = _heads[id];
+        if (base.id != note.id ||
+            version == null ||
+            version.generation != session.generationId ||
+            _known[id]?.vaultId != base.vaultId ||
+            heads == null ||
+            heads.length != 1 ||
+            heads.single != version.head) {
+          throw const SyncV2StaleNote();
+        }
+        // _write compares these same heads with the repository inside its
+        // transaction, including the source head when moving a note.
+        return _write(session, note);
+      });
+
+  @override
   Future<List<NoteEntry>> save(
     List<NoteEntry> notes, {
     bool preserveOmittedPrivateNotes = false,
@@ -586,6 +647,12 @@ class SyncV2NoteStore implements NoteStore {
         continue;
       }
       if (_known[id]?.json == jsonEncode(note.toJson())) {
+        if (!_unresolved.contains(id)) {
+          _editVersions[note] ??= (
+            generation: session.generationId,
+            head: _heads[id]!.single,
+          );
+        }
         saved.add(note);
       } else {
         saved.add(await _write(session, note));

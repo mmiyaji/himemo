@@ -2,9 +2,11 @@ import '../domain/note_entry.dart';
 
 /// Persistence boundary used by `NotesController`.
 ///
-/// The v1 implementation is `EncryptedNoteStore` (local encrypted database).
-/// The v2 implementation is `SyncV2NoteStore` (Sync v2 note history).
+/// The encrypted note history backs both iCloud and device-only storage.
 abstract interface class NoteStore {
+  /// Counts unreadable notes without exposing their contents.
+  int unreadableNoteCount(Iterable<String> visibleVaultIds);
+
   /// Returns every note the store can currently decrypt.
   Future<List<NoteEntry>> load({required List<NoteEntry> fallbackNotes});
 
@@ -18,6 +20,10 @@ abstract interface class NoteStore {
   });
 
   Future<NoteEntry> saveOne(NoteEntry note);
+
+  /// Saves an editor's changes only if the version returned as [base] is
+  /// still current, including after a background reload or profile move.
+  Future<NoteEntry> saveEdited(NoteEntry note, {required NoteEntry base});
 
   Future<void> deleteById(String noteId);
 

@@ -40,6 +40,32 @@ class SyncV2WrappedProfileKey {
     'hashLength': kdfHashLength,
   };
 
+  /// Recognize the retired ZIP envelope for isolation only. Its key is never
+  /// installed as a session or treated as a current passcode-protected key.
+  static String? legacyAdminOnlyProfileId(Map<String, dynamic> json) {
+    if (json['format'] != format ||
+        json['version'] is! int ||
+        json['version'] != 2 ||
+        json['mode'] != 'admin-only') {
+      return null;
+    }
+    final id = json['profileId'];
+    final keyId = json['keyId'];
+    final wrap = json['adminWrap'];
+    if (json.length != 6 ||
+        id is! String ||
+        id.isEmpty ||
+        id.length > 1024 ||
+        keyId is! String ||
+        keyId.isEmpty ||
+        keyId.length > 1024 ||
+        wrap is! String) {
+      throw const FormatException('Invalid legacy profile key');
+    }
+    _validateWrap(wrap);
+    return id;
+  }
+
   factory SyncV2WrappedProfileKey.fromJson(Map<String, dynamic> json) {
     String string(String name) {
       final value = json[name];

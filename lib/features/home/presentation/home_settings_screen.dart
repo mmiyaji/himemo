@@ -259,7 +259,7 @@ class SettingsScreen extends ConsumerWidget {
     var stage = 'prepare';
     try {
       final workspace = ref.read(syncV2WorkspaceProvider);
-      if (!workspace.biometricEnabled) {
+      if (!workspace.biometricEnabled && !workspace.isDeviceLocal) {
         stage = 'passcode';
         if (!await _unlockAdminWithPasscode(context, ref)) return;
       } else {
@@ -271,6 +271,7 @@ class SettingsScreen extends ConsumerWidget {
             );
         if (!context.mounted) return;
         if (!authenticated) {
+          if (workspace.isDeviceLocal) return;
           if (!await _unlockAdminWithPasscode(context, ref)) {
             return;
           }
@@ -675,9 +676,11 @@ class SettingsScreen extends ConsumerWidget {
         : (appSessionUnlocked
               ? (strings.text('home.on.this.session.is.unlocked'))
               : (strings.text('home.on.this.session.is.locked')));
-    final syncSummary = (ref.watch(syncV2RegisteredProvider)
+    final syncSummary = ref.watch(syncV2WorkspaceProvider).isDeviceLocal
+        ? strings.localized(en: 'Stored on this device', ja: 'この端末に保存')
+        : ref.watch(syncV2RegisteredProvider)
         ? strings.localized(en: 'Automatic iCloud sync', ja: 'iCloudで自動同期')
-        : strings.localized(en: 'Not set up', ja: '未設定'));
+        : strings.localized(en: 'Not set up', ja: '未設定');
     final memoEditorModeLabel =
         lastNoteEditorSettings.mode == NoteEditorMode.quick
         ? strings.quickMemo
@@ -1358,13 +1361,28 @@ class SettingsScreen extends ConsumerWidget {
             ),
             if (adminMode) ...[
               const SizedBox(height: 12),
-              if (privateProfiles.isEmpty)
-                Text(
-                  strings.noPrivateProfilesMessage,
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: _mutedTextColor(context)),
-                )
-              else
+              ListenableBuilder(
+                listenable: ref.watch(syncV2WorkspaceProvider),
+                builder: (context, _) {
+                  final count = ref
+                      .read(syncV2WorkspaceProvider)
+                      .legacyProfileCount;
+                  if (count == 0 && privateProfiles.isNotEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return Text(
+                    count == 0
+                        ? strings.noPrivateProfilesMessage
+                        : strings.localized(
+                            en: 'Profiles from an older ZIP import ($count) require a compatible app version. Keep the original ZIP or device to retrieve those notes.',
+                            ja: '旧ZIP形式のプロファイル（$count 件）があります。元のZIPファイルまたは端末を保管し、対応する旧版でメモを取り出してください。',
+                          ),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: _mutedTextColor(context)),
+                  );
+                },
+              ),
+              if (privateProfiles.isNotEmpty)
                 Column(
                   children: [
                     for (final profile in privateProfiles)

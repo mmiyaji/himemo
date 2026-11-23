@@ -19,13 +19,24 @@ typedef SyncV2Publication = ({
 /// Durable inbox for one or more v2 generations. Cursors describe headers
 /// staged for processing, not note bodies already applied.
 class SyncV2Inbox extends GeneratedDatabase {
-  SyncV2Inbox(super.executor, this._codec, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  SyncV2Inbox(
+    super.executor,
+    this._codec, {
+    DateTime Function()? now,
+    this.queueForCloud = true,
+  }) : _now = now ?? DateTime.now;
 
-  factory SyncV2Inbox.open(SyncV2HeaderCodec codec) =>
-      SyncV2Inbox(createSyncV2DatabaseExecutor(), codec);
+  factory SyncV2Inbox.open(
+    SyncV2HeaderCodec codec, {
+    bool queueForCloud = true,
+  }) => SyncV2Inbox(
+    createSyncV2DatabaseExecutor(),
+    codec,
+    queueForCloud: queueForCloud,
+  );
 
   final SyncV2HeaderCodec _codec;
+  final bool queueForCloud;
   final DateTime Function() _now;
   static const maxFetchAttempts = 5;
   static const maxPublicationPayloadBytes = 16 * 1024 * 1024;
@@ -782,6 +793,7 @@ class SyncV2Inbox extends GeneratedDatabase {
         [generationId, change.id, header, bytes],
       );
       await _indexChange(generationId, change, syncKey);
+      if (!queueForCloud) return;
       await customStatement(
         '''
         INSERT INTO sync_v2_outbox (
@@ -877,7 +889,16 @@ class SyncV2Inbox extends GeneratedDatabase {
       [generationId, recordId],
     );
     await customStatement(
-      "DELETE FROM sync_v2_failures WHERE generation_id = ? AND record_id = ? AND phase = 'publication'",
+      '''
+      DELETE FROM sync_v2_failures
+      WHERE generation_id = ? AND record_id = ? AND phase = 'publication'
+        AND EXISTS (
+          SELECT 1 FROM sync_v2_outbox o
+          WHERE o.generation_id = sync_v2_failures.generation_id
+            AND o.record_id = sync_v2_failures.record_id
+            AND o.encrypted_header = sync_v2_failures.encrypted_header
+        )
+      ''',
       [generationId, recordId],
     );
   });

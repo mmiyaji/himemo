@@ -135,13 +135,15 @@ void main() {
     },
   );
 
-  test('an old ZIP-import admin-only profile reproduces open_profiles format_error', () async {
+  test('a retained ZIP profile leaves healthy profiles available to admin and passcode unlock', () async {
     final biometrics = _PendingBiometrics();
     final harness = await _Harness.create(biometricStore: biometrics);
     addTearDown(harness.dispose);
     final workspace = harness.workspace;
     await workspace.unlockAdmin('1234');
     await workspace.enableAdminBiometrics();
+    await workspace.createProfile('Current profile', '9876');
+    final currentId = workspace.selectedProfileId!;
     workspace.lockPrivate();
     final session = workspace.noteStoreSession!;
     final normal = session.profiles[session.normalProfileId]!;
@@ -154,7 +156,9 @@ void main() {
       syncKey: session.syncKey,
       normalAccess: normal,
     );
-    final record = (await catalog.load()).single;
+    final record = (await catalog.load()).singleWhere(
+      (entry) => entry.wrapped.profileId == harness.privateId,
+    );
     final wrapped = record.wrapped;
     final oldBody = <String, Object?>{
       'type': 'profile-key',
@@ -185,22 +189,18 @@ void main() {
     expect(remembered, isNotNull);
     remembered!.destroy();
     biometrics.release.complete();
-    await expectLater(
-      harness.container
-          .read(adminModeSessionControllerProvider.notifier)
-          .unlock(),
-      throwsA(
-        isA<SyncV2WorkspaceException>()
-            .having(
-              (e) => e.diagnosticCode,
-              'stage',
-              'admin_unlock/open_profiles',
-            )
-            .having((e) => e.failureKind, 'kind', 'format_error'),
-      ),
-    );
-    expect(biometrics.entered.isCompleted, isTrue);
-    expect(workspace.adminUnlocked, isFalse);
+    await harness.container
+        .read(adminModeSessionControllerProvider.notifier)
+        .unlock();
+    expect(workspace.adminUnlocked, isTrue);
+    expect(workspace.legacyProfileCount, 1);
+    expect(workspace.noteStoreSession!.profiles.keys,
+        unorderedEquals([normal.profileId, currentId]));
+    harness.container.read(adminModeSessionControllerProvider.notifier).lock();
+    expect(workspace.legacyProfileCount, 0);
+    await workspace.unlockPrivate('9876');
+    expect(workspace.noteStoreSession!.profiles.keys,
+        unorderedEquals([normal.profileId, currentId]));
     final preserved = await workspace.repository.readNote(
       generationId: session.generationId,
       profileId: normal.profileId,
@@ -209,6 +209,7 @@ void main() {
       profileKey: normal,
     );
     expect(preserved.versions.single.body, oldBody);
+    expect(preserved.headIds, {'old_zip_profile'});
     await harness.container
         .read(notesControllerProvider.notifier)
         .reloadFromStorage();

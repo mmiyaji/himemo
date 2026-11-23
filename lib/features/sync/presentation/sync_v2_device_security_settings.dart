@@ -564,6 +564,12 @@ class _DeviceSecurityState extends ConsumerState<SyncV2DeviceSecuritySettings>
 
   String syncStatus(SyncV2WorkspaceController controller) {
     if (controller.syncing) return t('同期中…', 'Syncing…');
+    if (controller.syncError == 'publication_blocked') {
+      return t(
+        '送信できなかった変更があり、後続の変更も送信を待っています。「同期を再試行」で送信をやり直してください。',
+        'An upload failed. Later changes are waiting. Select Retry sync to send them again.',
+      );
+    }
     if (controller.syncError != null) {
       return t(
         controller.syncError == 'account_changed'
@@ -626,6 +632,19 @@ class _DeviceSecurityState extends ConsumerState<SyncV2DeviceSecuritySettings>
             ],
           ),
         );
+        if (controller.isDeviceLocal) {
+          if (controller.error != null && !controller.registered) {
+            return section(
+              t('端末内の保存先', 'Device storage'),
+              t('保存先を開けませんでした。', 'Could not open your local notes.'),
+              [action('再試行', 'Retry', (_) => controller.initialize())],
+            );
+          }
+          return Text(t(
+            'メモはこの端末に暗号化して保存されます。Androidのクラウド同期には対応していません。',
+            'Notes are encrypted on this device. Cloud sync is unavailable on Android.',
+          ));
+        }
         if (!controller.registered) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -681,7 +700,7 @@ class _DeviceSecurityState extends ConsumerState<SyncV2DeviceSecuritySettings>
                       ? null
                       : () => perform((_) async {
                           try {
-                            await controller.syncNow();
+                            await controller.syncNow(retryPublications: true);
                           } catch (_) {
                             // The persistent sync status already explains failure.
                           }

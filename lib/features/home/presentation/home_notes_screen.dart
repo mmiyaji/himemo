@@ -46,6 +46,30 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final list = _buildNotes(context);
+    final unavailable = ref.watch(noteStoreProvider).unreadableNoteCount(
+      ref.watch(visibleVaultsProvider).map((vault) => vault.id),
+    );
+    if (unavailable == 0) return list;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text(context.strings.localized(
+            en: 'Some notes ($unavailable) could not be opened. Their stored data has been kept.',
+            ja: '読み込めないメモが $unavailable 件あります。保存データは保持しています。',
+            zh: '有 $unavailable 条备忘录无法打开，已保留其存储数据。',
+            ko: '메모 $unavailable개를 열 수 없습니다. 저장된 데이터는 유지됩니다.',
+            es: 'No se pudieron abrir $unavailable notas. Se conservaron sus datos.',
+            de: '$unavailable Notizen konnten nicht geöffnet werden. Ihre Daten bleiben erhalten.',
+          )),
+        ),
+        Expanded(child: list),
+      ],
+    );
+  }
+
+  Widget _buildNotes(BuildContext context) {
     final screenSize = MediaQuery.sizeOf(context);
     final width = screenSize.width;
     final useSplitView = width >= 1180;
@@ -268,6 +292,10 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
     final strings = context.strings;
     final workspace = ref.read(syncV2WorkspaceProvider);
     if (!workspace.registered || workspace.busy) return;
+    if (workspace.isDeviceLocal) {
+      await ref.read(notesControllerProvider.notifier).reloadFromStorage();
+      return;
+    }
     try {
       await workspace.syncNow();
     } catch (_) {
@@ -275,10 +303,15 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            strings.localized(
-              en: 'Could not sync. Check your iCloud sign-in and connection.',
-              ja: '同期できませんでした。iCloudのサインインと通信状態を確認してください。',
-            ),
+            workspace.syncError == 'publication_blocked'
+                ? strings.localized(
+                    en: 'Some changes could not be uploaded. Open sync settings to retry.',
+                    ja: '送信できなかった変更があります。同期設定から再試行してください。',
+                  )
+                : strings.localized(
+                    en: 'Could not sync. Check your iCloud sign-in and connection.',
+                    ja: '同期できませんでした。iCloudのサインインと通信状態を確認してください。',
+                  ),
           ),
         ),
       );

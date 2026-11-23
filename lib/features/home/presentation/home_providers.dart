@@ -45,6 +45,7 @@ export '../../security/data/secret_verifier_store.dart';
 import '../../security/data/secure_key_value_store.dart';
 import '../../sync/data/sync_v2_attachment_store.dart';
 import '../../sync/data/sync_v2_note_store.dart';
+import '../../sync/data/sync_v2_note_repository.dart' show SyncV2StaleNote;
 import '../../sync/presentation/sync_v2_note_store_provider.dart';
 import '../../sync/presentation/sync_v2_workspace.dart';
 import 'media_duration_stub.dart' if (dart.library.io) 'media_duration_io.dart';
@@ -4212,85 +4213,117 @@ class NoteEditorDraftStore {
 
   final EncryptionService _encryptionService;
 
-  Future<bool> hasSavedDraft() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.containsKey(_storageKey);
+  Future<void> _pending = Future.value();
+  Future<T> _serial<T>(Future<T> Function() operation) {
+    final result = _pending.then((_) => operation());
+    _pending = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
   }
 
-  Future<NoteEditorDraftSnapshot?> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    final payload = prefs.getString(_storageKey);
-    if (payload == null || payload.isEmpty) {
+  bool _isDraftKey(String key) =>
+      key == _storageKey || key.startsWith('$_storageKey.');
+
+  Map<String, dynamic>? _envelope(SharedPreferences prefs, String storageKey) {
+    final raw = prefs.getString(storageKey);
+    if (raw == null) return null;
+    try {
+      final value = jsonDecode(raw);
+      if (value is Map<String, dynamic> &&
+          value['version'] == _envelopeVersion &&
+          value['keyScope'] == 'profile' &&
+          value['encryptedPayload'] is String &&
+          (value['vaultId'] ?? 'everyday') is String) {
+        return value;
+      }
+    } on FormatException {
       return null;
     }
-    try {
-      final decoded = Map<String, dynamic>.from(jsonDecode(payload) as Map);
-      if (decoded['version'] == _envelopeVersion &&
-          decoded['encryptedPayload'] is String) {
-        final vaultId = decoded['vaultId'] as String? ?? 'everyday';
-        final profileKey = await _keyForVault(vaultId);
-        if (decoded['keyScope'] != 'profile') return null;
-        if (profileKey == null) {
-          return null;
-        }
-        final key = profileKey;
+    return null;
+  }
+
+  Future<bool> hasSavedDraft() async {
+    await _pending;
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getKeys().any(_isDraftKey);
+  }
+
+  // A stable record ID follows a draft when its user changes the destination.
+  // The original single-envelope preference is also a valid draft record.
+  Future<({String storageKey, NoteEditorDraftSnapshot snapshot})?> load(
+    String vaultId,
+  ) => _serial(() async {
+    final key = await _keyForVault(vaultId);
+    if (key == null) return null;
+    final prefs = await SharedPreferences.getInstance();
+    final candidates = <({String storageKey, String ciphertext, int updated})>[];
+    for (final storageKey in prefs.getKeys().where(_isDraftKey)) {
+      final envelope = _envelope(prefs, storageKey);
+      if (envelope != null && (envelope['vaultId'] ?? 'everyday') == vaultId) {
+        candidates.add((
+          storageKey: storageKey,
+          ciphertext: envelope['encryptedPayload'] as String,
+          updated: envelope['updated'] is int ? envelope['updated'] as int : 0,
+        ));
+      }
+    }
+    candidates.sort((a, b) => b.updated.compareTo(a.updated));
+    for (final candidate in candidates) {
+      if (!identical(await _keyForVault(vaultId), key)) return null;
+      try {
         final clear = await _encryptionService.decryptJson(
-          encodedPayload: decoded['encryptedPayload'] as String,
+          encodedPayload: candidate.ciphertext,
           secretKey: key,
         );
         final snapshot = NoteEditorDraftSnapshot.fromJson(clear);
-        if (snapshot.vaultId != vaultId) {
-          throw const FormatException('Draft vault does not match envelope.');
+        if (!identical(await _keyForVault(vaultId), key)) return null;
+        if (snapshot.vaultId == vaultId) {
+          return (storageKey: candidate.storageKey, snapshot: snapshot);
         }
-        if (!identical(await _keyForVault(vaultId), key)) {
-          return null;
-        }
-        return snapshot;
+      } catch (_) {
+        // Preserve this record and try an older readable draft.
       }
-
-      return null;
-    } catch (_) {
-      return null;
     }
-  }
+    return null;
+  });
 
-  Future<void> save(NoteEditorDraftSnapshot snapshot) async {
-    final key = await _keyForVault(snapshot.vaultId);
-    if (key == null) {
-      return;
-    }
-    await _protectAttachments?.call(snapshot);
-    await _writeEncryptedEnvelope(snapshot, secretKey: key);
-  }
+  String newRecordKey() =>
+      '$_storageKey.${base64Url.encode(_encryptionService.generateKeyBytes(length: 16))}';
 
-  Future<void> _writeEncryptedEnvelope(
-    NoteEditorDraftSnapshot snapshot, {
-    required SecretKey secretKey,
-    String keyScope = 'profile',
-  }) async {
-    final encryptedPayload = await _encryptionService.encryptJson(
-      payload: snapshot.toJson(),
-      secretKey: secretKey,
-    );
-    if (!identical(await _keyForVault(snapshot.vaultId), secretKey)) {
-      return;
-    }
+  Future<void> save(String storageKey, NoteEditorDraftSnapshot snapshot) =>
+      _serial(() async {
+        if (!_isDraftKey(storageKey)) throw ArgumentError.value(storageKey);
+        final key = await _keyForVault(snapshot.vaultId);
+        if (key == null) return;
+        final prefs = await SharedPreferences.getInstance();
+        final existing = _envelope(prefs, storageKey);
+        final oldVaultId = existing?['vaultId'] as String? ?? 'everyday';
+        // When moving an existing draft, both profiles must remain unlocked.
+        final oldKey = existing == null ? null : await _keyForVault(oldVaultId);
+        if (existing != null && oldKey == null) return;
+        await _protectAttachments?.call(snapshot);
+        final encryptedPayload = await _encryptionService.encryptJson(
+          payload: snapshot.toJson(),
+          secretKey: key,
+        );
+        if (oldKey != null && !identical(await _keyForVault(oldVaultId), oldKey)) return;
+        if (!identical(await _keyForVault(snapshot.vaultId), key)) return;
+        await prefs.setString(storageKey, jsonEncode({
+          'version': _envelopeVersion,
+          'vaultId': snapshot.vaultId,
+          'keyScope': 'profile',
+          'updated': DateTime.now().microsecondsSinceEpoch,
+          'encryptedPayload': encryptedPayload,
+        }));
+      });
+
+  Future<void> clear(String storageKey) => _serial(() async {
+    if (!_isDraftKey(storageKey)) throw ArgumentError.value(storageKey);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _storageKey,
-      jsonEncode({
-        'version': _envelopeVersion,
-        'vaultId': snapshot.vaultId,
-        'keyScope': keyScope,
-        'encryptedPayload': encryptedPayload,
-      }),
-    );
-  }
-
-  Future<void> clear() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_storageKey);
-  }
+    final envelope = _envelope(prefs, storageKey);
+    if (envelope == null) return;
+    final vaultId = envelope['vaultId'] as String? ?? 'everyday';
+    if (await _keyForVault(vaultId) != null) await prefs.remove(storageKey);
+  });
 }
 
 bool _sameTagList(List<String> left, List<String> right) {
@@ -4924,13 +4957,15 @@ class NotesController extends _$NotesController {
 
   Future<int> deleteDemoNotes() => _exclusive(() => _performDeleteDemoNotes());
 
-  Future<void> upsert(NoteEntry note) {
-    final operation = _upsertQueue.then((_) => _performUpsert(note));
+  Future<void> upsert(NoteEntry note, {NoteEntry? editingBase}) {
+    final operation = _upsertQueue.then(
+      (_) => _performUpsert(note, editingBase),
+    );
     _upsertQueue = operation.catchError((Object _, StackTrace _) {});
     return operation;
   }
 
-  Future<void> _performUpsert(NoteEntry note) async {
+  Future<void> _performUpsert(NoteEntry note, [NoteEntry? editingBase]) async {
     await _waitForInitialRestore();
     _ensureRestoreSucceeded();
     NoteEntry? savedNote;
@@ -4942,6 +4977,9 @@ class NotesController extends _$NotesController {
           (entry) => entry?.id == note.id,
           orElse: () => null,
         );
+        if (editingBase != null && existing != editingBase) {
+          throw const SyncV2StaleNote();
+        }
         if (existing?.isPermanentlyDeleted == true) return;
         if (existing != null && _isLockedPrivatePlaceholder(existing)) {
           throw const SyncV2NoteStoreLocked('note');
@@ -4965,7 +5003,7 @@ class NotesController extends _$NotesController {
         _sort(next);
         state = next;
         try {
-          await _persistOne(prepared);
+          await _persistOne(prepared, editingBase: editingBase);
         } catch (_) {
           final rollback = [...state];
           final rollbackIndex = rollback.indexWhere(
@@ -6145,17 +6183,20 @@ class NotesController extends _$NotesController {
   // queue/synced state flips, conflict resolution) — removals still need the
   // full _persist().
 
-  Future<void> _persistOne(NoteEntry note) async {
+  Future<void> _persistOne(NoteEntry note, {NoteEntry? editingBase}) async {
     if (_restoreFailed) {
       return;
     }
-    if (kIsWeb) {
+    if (kIsWeb && editingBase == null) {
       await _persist();
       return;
     }
     final stopwatch = kDebugMode ? (Stopwatch()..start()) : null;
     try {
-      final saved = await ref.read(noteStoreProvider).saveOne(note);
+      final store = ref.read(noteStoreProvider);
+      final saved = editingBase == null
+          ? await store.saveOne(note)
+          : await store.saveEdited(note, base: editingBase);
       if (ref.mounted) {
         state = [
           for (final current in state)

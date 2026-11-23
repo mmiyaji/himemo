@@ -6,7 +6,12 @@ Future<void> showNoteEditorSheet(
   NoteEntry? note,
   DateTime? initialCreatedAt,
 }) async {
-  if (!ref.read(syncV2WorkspaceProvider).registered) {
+  final workspace = ref.read(syncV2WorkspaceProvider);
+  if (workspace.isDeviceLocal && !workspace.registered) {
+    await ref.read(syncV2WorkspaceInitializationProvider);
+    if (!context.mounted) return;
+  }
+  if (!workspace.registered) {
     // A profile key is required to save notes. Start setup before accepting
     // editor input, instead of letting the user's first save fail.
     context.go('/settings');
@@ -1636,7 +1641,9 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
   NoteLocation? _location;
   bool _locationBusy = false;
   bool _saved = false;
-  bool _draftLoaded = false;
+  bool _draftReady = false;
+  String? _draftRecordKey;
+  bool _editorLocked = false;
   bool _editorDisposed = false;
   bool _attachmentPickerBusy = false;
   bool _attachmentImportBusy = false;
@@ -1692,8 +1699,7 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     _selectedVaultId = widget.note?.vaultId ?? _initialNewNoteVaultId();
     _scheduleInitialEditorFocus();
     if (widget.note == null) {
-      unawaited(_applyRestoredEditorSettings());
-      unawaited(_restoreDraftIfAny());
+      unawaited(_initializeDraft());
       if (_captureLocationEnabled) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && _location == null) {
@@ -1704,7 +1710,7 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     }
   }
 
-  Future<void> _applyRestoredEditorSettings() async {
+  Future<void> _initializeDraft() async {
     final controller = ref.read(
       lastNoteEditorSettingsControllerProvider.notifier,
     );
@@ -1718,9 +1724,12 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     setState(() {
       _captureLocationEnabled = restored.captureLocation;
       if (_selectedVaultId == null || _selectedVaultId == 'everyday') {
-        _selectedVaultId = restored.vaultId;
+        _selectedVaultId = _initialNewNoteVaultId();
       }
     });
+    await _restoreDraftIfAny();
+    if (!mounted) return;
+    setState(() => _draftReady = true);
     if (shouldEnableLocation && _location == null) {
       await _captureCurrentLocationForNote(showErrors: false);
     }
@@ -1737,7 +1746,10 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     if (unlockedVaultId != null) {
       return unlockedVaultId;
     }
-    return ref.read(lastNoteEditorSettingsControllerProvider).vaultId;
+    final lastVaultId = ref.read(lastNoteEditorSettingsControllerProvider).vaultId;
+    return ref.read(accessiblePrivateVaultIdsProvider).contains(lastVaultId)
+        ? lastVaultId
+        : 'everyday';
   }
 
   VaultBucket _privateTargetFor(
@@ -1767,10 +1779,10 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     if (_draftRestoreSnackBarActive) {
       _scaffoldMessenger?.hideCurrentSnackBar();
     }
-    final shouldKeepDraft = !_saved && widget.note == null && _hasDraftContent;
+    final shouldKeepDraft = !_saved && widget.note == null && _draftReady && _hasDraftContent;
     if (shouldKeepDraft && _selectedVaultId != null) {
       unawaited(
-        _draftStore.save(
+        _saveDraft(
           NoteEditorDraftSnapshot(
             createdAt: _createdAt,
             isPinned: _isPinned,
@@ -1784,8 +1796,8 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
           ),
         ),
       );
-    } else if (!_saved && widget.note == null) {
-      unawaited(_draftStore.clear());
+    } else if (!_saved && widget.note == null && _draftReady) {
+      unawaited(_clearOwnedDraft());
     }
     if (!_saved) {
       for (final filePath in _pendingAttachmentDeletes) {
@@ -1953,16 +1965,14 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
   }
 
   Future<void> _restoreDraftIfAny() async {
-    if (_draftLoaded) {
+    final restored = await _draftStore.load(_selectedVaultId!);
+    if (!mounted || restored == null) {
       return;
     }
-    _draftLoaded = true;
-    final draft = await ref.read(noteEditorDraftStoreProvider).load();
-    if (!mounted || draft == null) {
-      return;
-    }
+    final draft = restored.snapshot;
+    _draftRecordKey = restored.storageKey;
     if (!_draftHasContent(draft)) {
-      await ref.read(noteEditorDraftStoreProvider).clear();
+      await _clearOwnedDraft();
       return;
     }
     setState(() {
@@ -2015,7 +2025,7 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     }
     _discardingDraft = true;
     _draftSaveTimer?.cancel();
-    unawaited(ref.read(noteEditorDraftStoreProvider).clear());
+    unawaited(_clearOwnedDraft());
     for (final attachment in _allCurrentAttachments) {
       final filePath = attachment.filePath;
       if (filePath == null || _initialAttachmentPaths.contains(filePath)) {
@@ -2040,7 +2050,7 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
 
   void _scheduleDraftPersist() {
     _updateCanSubmit();
-    if (widget.note != null || _discardingDraft) {
+    if (widget.note != null || _discardingDraft || !_draftReady) {
       return;
     }
     _draftSaveTimer?.cancel();
@@ -2064,11 +2074,23 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
         location: _location,
       );
       if (!_draftHasContent(snapshot)) {
-        unawaited(_draftStore.clear());
+        unawaited(_clearOwnedDraft());
         return;
       }
-      unawaited(_draftStore.save(snapshot));
+      unawaited(_saveDraft(snapshot));
     });
+  }
+
+  Future<void> _saveDraft(NoteEditorDraftSnapshot snapshot) {
+    final key = _draftRecordKey ??= _draftStore.newRecordKey();
+    return _draftStore.save(key, snapshot);
+  }
+
+  Future<void> _clearOwnedDraft() async {
+    final key = _draftRecordKey;
+    if (key == null) return;
+    _draftRecordKey = null;
+    await _draftStore.clear(key);
   }
 
   bool _draftHasContent(NoteEditorDraftSnapshot draft) {
@@ -2354,15 +2376,48 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
       accessiblePrivateVaultIdsProvider,
     );
     final adminMode = ref.watch(adminModeSessionControllerProvider);
+    final session = ref.read(syncV2WorkspaceProvider).noteStoreSession;
     final privateTargets = <VaultBucket>[
       for (final vaultId in accessiblePrivateVaultIds)
-        _privateTargetFor(vaultId, privateProfiles),
+        if (session?.profiles.containsKey(vaultId) == true)
+          _privateTargetFor(vaultId, privateProfiles),
     ];
     final hasPrivateTargets = privateTargets.isNotEmpty;
-    _selectedVaultId ??= widget.note?.vaultId ?? 'everyday';
-    if (_selectedVaultId != 'everyday' &&
-        !privateTargets.any((vault) => vault.id == _selectedVaultId)) {
-      _selectedVaultId = 'everyday';
+    final editorVaults = [widget.note?.vaultId, _selectedVaultId].whereType<String>();
+    final wasLocked = _editorLocked;
+    _editorLocked = editorVaults.any((id) =>
+        isPrivateVaultId(id) && !privateTargets.any((vault) => vault.id == id));
+    if (_editorLocked) {
+      if (!wasLocked) {
+        final sheet = ModalRoute.of(context);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_editorLocked || sheet?.isActive != true) return;
+          FocusManager.instance.primaryFocus?.unfocus();
+          Navigator.of(context).popUntil((route) => identical(route, sheet));
+        });
+      }
+      return SafeArea(
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FilledButton.icon(
+                key: const Key('unlock-locked-note-editor'),
+                onPressed: () => _showProfileAccessDialog(context, ref),
+                icon: const Icon(Icons.lock_outline),
+                label: Text(strings.unlockPrivateVault),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: Text(strings.close),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (widget.note == null && !_draftReady) {
+      return const Center(child: CircularProgressIndicator());
     }
     final isPrivateSelection = _selectedVaultId != 'everyday';
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -3011,7 +3066,7 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
   }
 
   bool get _canSave {
-    return _hasSubmitContent && _selectedVaultId != null;
+    return !_editorLocked && _hasSubmitContent && _selectedVaultId != null;
   }
 
   bool get _attachmentActionBusy =>
@@ -3423,6 +3478,7 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
         body: content.body,
         createdAt: _createdAt,
         updatedAt: widget.note == null ? _createdAt : DateTime.now(),
+        archivedAt: widget.note?.archivedAt,
         attachments: _editorMode == NoteEditorMode.quick
             ? _attachments
             : _richBlocks
@@ -3446,7 +3502,8 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
             vaultId: _selectedVaultId!,
             captureLocation: _captureLocationEnabled,
           );
-      await ref.read(notesControllerProvider.notifier).upsert(note);
+      if (!mounted || _editorLocked) return;
+      await ref.read(notesControllerProvider.notifier).upsert(note, editingBase: widget.note);
       for (final filePath in _pendingAttachmentDeletes) {
         try {
           await attachmentStore.deleteAttachment(filePath);
@@ -3460,7 +3517,8 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
       }
       _pendingAttachmentDeletes.clear();
       if (widget.note == null) {
-        await ref.read(noteEditorDraftStoreProvider).clear();
+        _draftSaveTimer?.cancel();
+        await _clearOwnedDraft();
       }
       _saved = true;
       {
@@ -3475,6 +3533,19 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
       }
       if (mounted) {
         Navigator.of(context).pop();
+      }
+    } on SyncV2StaleNote {
+      if (mounted) {
+        _showEditorSnackBar(
+          content: Text(context.strings.localized(
+            en: 'This note changed while you were editing. Copy your edits and reopen the latest version.',
+            ja: '編集中にメモが更新されました。編集内容をコピーして、最新のメモを開き直してください。',
+            zh: '编辑时笔记已更新。请复制编辑内容，重新打开最新版本。',
+            ko: '편집하는 동안 메모가 변경되었습니다. 편집 내용을 복사한 후 최신 버전을 다시 여세요.',
+            es: 'La nota cambió mientras la editabas. Copia tus cambios y vuelve a abrir la última versión.',
+            de: 'Die Notiz wurde während der Bearbeitung geändert. Kopiere deine Änderungen und öffne die aktuelle Version erneut.',
+          )),
+        );
       }
     } catch (error, stackTrace) {
       logDiagnostic(

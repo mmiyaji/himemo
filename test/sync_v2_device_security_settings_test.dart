@@ -1,5 +1,6 @@
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:himemo/features/security/data/encryption_service.dart';
@@ -10,13 +11,30 @@ import 'package:himemo/features/sync/data/sync_v2_header_codec.dart';
 import 'package:himemo/features/sync/data/sync_v2_inbox.dart';
 import 'package:himemo/features/sync/data/sync_v2_note_repository.dart';
 import 'package:himemo/features/sync/data/sync_v2_payload_codec.dart';
+import 'package:himemo/features/sync/data/sync_v2_publisher.dart';
 import 'package:himemo/features/sync/presentation/sync_v2_device_security_settings.dart';
 import 'package:himemo/features/sync/presentation/sync_v2_pairing_dialogs.dart';
 import 'package:himemo/features/sync/presentation/sync_v2_workspace.dart';
 import 'package:himemo/features/sync/testing/sync_v2_local_preview.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-Future<SyncV2WorkspaceController> workspace({bool register = true}) async {
+class _UploadTransport implements SyncV2WriteTransport {
+  bool reject = false;
+  final attempts = <String>[];
+  @override
+  Future<void> publish({
+    required String generationId,
+    required SyncV2Publication publication,
+  }) async {
+    attempts.add(publication.id);
+    if (reject) throw PlatformException(code: 'cloudkit_v2_invalidRecord');
+  }
+}
+
+Future<SyncV2WorkspaceController> workspace({
+  bool register = true,
+  SyncV2WriteTransport? writer,
+}) async {
   SharedPreferences.setMockInitialValues({});
   final encryption = EncryptionService();
   final store = MemorySecureKeyValueStore();
@@ -24,7 +42,8 @@ Future<SyncV2WorkspaceController> workspace({bool register = true}) async {
   final inbox = SyncV2Inbox(NativeDatabase.memory(), headers);
   final registration = LocalPreviewRegistration(inbox);
   final enrollments = SyncV2EnrollmentStore(store);
-  final controller = SyncV2WorkspaceController(
+  late final SyncV2WorkspaceController controller;
+  controller = SyncV2WorkspaceController(
     inbox: inbox,
     repository: SyncV2NoteRepository(
       inbox,
@@ -40,7 +59,8 @@ Future<SyncV2WorkspaceController> workspace({bool register = true}) async {
       headersStaged: false,
       hasMoreHeaders: false,
       downloadedPayloads: 0,
-      publishedChanges: 0,
+      publishedChanges: writer == null ? 0 : await SyncV2Publisher(writer, inbox)
+          .publishPage(generationId: controller.generationId!, limit: 50, stopOnQuarantine: true),
       errors: <String>[],
     ),
     supported: true,
@@ -55,6 +75,49 @@ Future<SyncV2WorkspaceController> workspace({bool register = true}) async {
 }
 
 void main() {
+  testWidgets('quarantined upload blocks completion until retried from settings', (
+    tester,
+  ) async {
+    final transport = _UploadTransport();
+    final controller = (await tester.runAsync(() => workspace(writer: transport)))!;
+    addTearDown(controller.dispose);
+    await tester.runAsync(() async {
+      await controller.syncNow();
+      final completed = controller.lastSyncCompletedAt!;
+      await controller.saveNote(title: 'Not published yet', body: 'Local note');
+      transport.reject = true;
+      await expectLater(controller.syncNow(), throwsA(isA<SyncV2WorkspaceException>()));
+      expect(controller.syncError, 'publication_blocked');
+      expect(controller.lastSyncCompletedAt, completed);
+      final attempts = transport.attempts.length;
+      transport.reject = false;
+      await expectLater(controller.syncNow(), throwsA(isA<SyncV2WorkspaceException>()));
+      expect(transport.attempts.length, attempts);
+      expect(controller.lastSyncCompletedAt, completed);
+    });
+    final blockedId = controller.failures.singleWhere((f) => f.phase == 'publication').id;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [syncV2WorkspaceProvider.overrideWithValue(controller)],
+        child: const MaterialApp(home: Scaffold(body: SingleChildScrollView(
+          child: SyncV2DeviceSecuritySettings(),
+        ))),
+      ),
+    );
+    expect(find.textContaining('An upload failed'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Retry sync'));
+      for (var i = 0; i < 200 && (controller.syncError != null || controller.busy); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(controller.syncError, isNull);
+    expect(controller.failures, isEmpty);
+    expect(transport.attempts.where((id) => id == blockedId), hasLength(2));
+    expect(find.textContaining('Last synced'), findsOneWidget);
+  });
+
   testWidgets(
     'first-time setup stays in settings and requires recovery acknowledgement',
     (tester) async {

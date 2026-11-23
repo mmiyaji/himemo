@@ -7,6 +7,7 @@ import 'package:himemo/features/home/domain/note_entry.dart';
 import 'package:himemo/features/home/presentation/home_providers.dart';
 import 'package:himemo/features/security/data/secure_key_value_store.dart';
 import 'package:himemo/features/sync/data/sync_v2_note_store.dart';
+import 'package:himemo/features/sync/data/sync_v2_note_repository.dart';
 import 'package:himemo/features/sync/presentation/sync_v2_note_store_provider.dart';
 import 'package:himemo/features/sync/presentation/sync_v2_workspace.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +16,32 @@ import 'support/sync_v2_workspace_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('editor submission preserves a newer body after sync reload', () async {
+    final harness = await _createHarness();
+    final controller = harness.controller;
+    final base = harness.container.read(notesControllerProvider)
+        .singleWhere((note) => note.id == harness.normal.id);
+    final peer = SyncV2NoteStore(
+      repository: harness.store.repository,
+      session: () => harness.container.read(syncV2WorkspaceProvider).noteStoreSession,
+    );
+    await peer.load(fallbackNotes: []);
+    final remote = base.copyWith(body: 'Peer body', revision: base.revision + 1);
+    await peer.saveOne(remote);
+    await controller.reloadFromStorage();
+    await expectLater(
+      controller.upsert(base.copyWith(title: 'Local title'), editingBase: base),
+      throwsA(isA<SyncV2StaleNote>()),
+    );
+    final current = harness.container.read(notesControllerProvider)
+        .singleWhere((note) => note.id == base.id);
+    expect(current, remote);
+    await controller.upsert(current.copyWith(title: 'Local title'), editingBase: current);
+    final updated = (await peer.load(fallbackNotes: [])).singleWhere((note) => note.id == base.id);
+    expect(updated.title, 'Local title');
+    expect(updated.body, 'Peer body');
+  });
 
   test(
     'normal save cannot restore private plaintext concealed during preparation',

@@ -1,6 +1,6 @@
 # HiMemo
 
-HiMemo is a Flutter private memo app. This development branch connects the existing note UI to Sync v2. Native CloudKit transport currently supports iOS. Web is a local development preview; Android cloud sync is not implemented by the current transport. Windows native apps are unsupported.
+HiMemo is a Flutter private memo app. This development branch connects the existing note UI to Sync v2. Native CloudKit transport currently supports iOS. Android opens an encrypted, device-local workspace automatically and keeps its keys in secure storage. Android notes stay on the device. Web is a local development preview. Windows native apps are unsupported.
 
 ## Current Features
 

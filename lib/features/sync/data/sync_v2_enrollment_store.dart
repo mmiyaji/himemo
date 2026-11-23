@@ -22,12 +22,15 @@ typedef SyncV2PendingRegistration = ({
 
 /// Stores one explicitly enrolled iCloud generation on this device.
 class SyncV2EnrollmentStore {
-  SyncV2EnrollmentStore(this._store);
+  SyncV2EnrollmentStore(this._store) : _prefix = 'security.icloud_sync_v2';
+  SyncV2EnrollmentStore.deviceLocal(this._store)
+    : _prefix = 'security.sync_v2.device_local';
 
   final SecureKeyValueStore _store;
-  static const _pendingKey = 'security.icloud_sync_v2.pending_registration.v1';
-  static const _storageKey = 'security.icloud_sync_v2.enrollment.v1';
-  static const _proofKey = 'security.icloud_sync_v2.verified_proof.v1';
+  final String _prefix;
+  String get _pendingKey => '$_prefix.pending_registration.v1';
+  String get _storageKey => '$_prefix.enrollment.v1';
+  String get _proofKey => '$_prefix.verified_proof.v1';
   static final _generationPattern = RegExp(r'^[a-zA-Z0-9_-]{1,80}$');
 
   Future<String> _proofBinding(SyncV2Enrollment enrollment) async =>

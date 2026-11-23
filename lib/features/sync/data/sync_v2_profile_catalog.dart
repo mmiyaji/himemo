@@ -67,7 +67,7 @@ class SyncV2ProfileCatalog {
       .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
       .join();
 
-  SyncV2ProfileCatalogRecord _parse(
+  ({String profileId, SyncV2ProfileCatalogRecord? current}) _parse(
     String noteId,
     Map<String, Object?> body,
     Set<String> heads,
@@ -78,18 +78,20 @@ class SyncV2ProfileCatalog {
         body['name'] is! String) {
       throw const FormatException('Invalid private profile catalog record');
     }
-    final wrapped = SyncV2WrappedProfileKey.fromJson(
-      Map<String, dynamic>.from(body['wrapped'] as Map),
-    );
-    if (!RegExp(r'^private_profile:[a-f0-9]{32}$')
-        .hasMatch(wrapped.profileId)) {
+    final json = Map<String, dynamic>.from(body['wrapped'] as Map);
+    final legacyId = SyncV2WrappedProfileKey.legacyAdminOnlyProfileId(json);
+    final wrapped = legacyId == null
+        ? SyncV2WrappedProfileKey.fromJson(json)
+        : null;
+    final profileId = legacyId ?? wrapped!.profileId;
+    if (!RegExp(r'^private_profile:[a-f0-9]{32}$').hasMatch(profileId)) {
       throw const FormatException('Invalid private profile identity');
     }
-    return SyncV2ProfileCatalogRecord(
-      noteId,
-      wrapped,
-      body['name'] as String,
-      heads,
+    return (
+      profileId: profileId,
+      current: wrapped == null
+          ? null
+          : SyncV2ProfileCatalogRecord(noteId, wrapped, body['name'] as String, heads),
     );
   }
 
@@ -98,6 +100,8 @@ class SyncV2ProfileCatalog {
       List<SyncV2ProfileCatalogRecord> records,
       List<SyncV2ProfileCatalogConflict> conflicts,
       bool incomplete,
+      int legacyCount,
+      List<SyncV2ProfileCatalogRecord> mixedLegacyVersions,
     })
   >
   _read() async {
@@ -112,22 +116,30 @@ class SyncV2ProfileCatalog {
     final conflicts = <SyncV2ProfileCatalogConflict>[];
     final seen = <String>{};
     var incomplete = false;
+    var legacyCount = 0;
+    final mixedLegacyVersions = <SyncV2ProfileCatalogRecord>[];
     for (final entry in notes.entries) {
       final snapshot = entry.value;
-      final versions = [
+      final parsed = [
         for (final version in snapshot.versions)
           if (!version.isDeleted && version.body != null)
             _parse(entry.key, version.body!, snapshot.headIds),
       ];
-      final identities = versions
-          .map((version) => version.wrapped.profileId)
-          .toSet();
+      final identities = parsed.map((version) => version.profileId).toSet();
       if (identities.length > 1 || identities.any((id) => !seen.add(id))) {
         throw const FormatException('Conflicting private profile identity');
       }
       // An incomplete catalog note cannot be authenticated or repaired yet.
       if (!snapshot.canCompareVersions) {
         incomplete = true;
+        continue;
+      }
+      final versions = parsed.map((v) => v.current).nonNulls.toList();
+      if (parsed.length != versions.length) {
+        // A conflict containing a legacy head cannot be safely rewritten here.
+        // Keep modern heads in the administrator passcode duplication check.
+        legacyCount++;
+        mixedLegacyVersions.addAll(versions);
         continue;
       }
       if (versions.isEmpty) continue;
@@ -146,7 +158,13 @@ class SyncV2ProfileCatalog {
         records.add(versions.single);
       }
     }
-    return (records: records, conflicts: conflicts, incomplete: incomplete);
+    return (
+      records: records,
+      conflicts: conflicts,
+      incomplete: incomplete,
+      legacyCount: legacyCount,
+      mixedLegacyVersions: mixedLegacyVersions,
+    );
   }
 
   Future<List<SyncV2ProfileCatalogRecord>> load() async =>
@@ -201,16 +219,22 @@ class SyncV2ProfileCatalog {
     }
   }
 
-  Future<Map<String, String>> conflictNames(SecretKey adminKey) async {
+  Future<Map<String, String>> conflictNames(SecretKey adminKey) async =>
+      (await adminCatalogIssues(adminKey)).conflictNames;
+
+  Future<({Map<String, String> conflictNames, int legacyCount})> adminCatalogIssues(
+    SecretKey adminKey,
+  ) async {
+    final catalog = await _read();
     final result = <String, String>{};
-    for (final conflict in await loadConflicts()) {
+    for (final conflict in catalog.conflicts) {
       result[conflict.profileId] = await _authenticateConflict(
         conflict,
         adminKey,
         (_, name) async => name,
       );
     }
-    return result;
+    return (conflictNames: result, legacyCount: catalog.legacyCount);
   }
 
   Future<void> resolvePasswordConflict({
@@ -401,6 +425,7 @@ class SyncV2ProfileCatalog {
     if (catalog.incomplete) throw const SyncV2StaleNote();
     for (final record in [
       ...catalog.records,
+      ...catalog.mixedLegacyVersions,
       for (final conflict in catalog.conflicts) ...conflict.versions,
     ]) {
       final matches = await _keys.unlockMatchingSessions(
