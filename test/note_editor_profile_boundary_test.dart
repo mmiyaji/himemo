@@ -73,7 +73,9 @@ Future<void> _openEditor(WidgetTester tester) async {
   await _finishTransition(tester);
   final input = find.byKey(const Key('note-content-input'));
   for (var i = 0; i < 50 && input.evaluate().isEmpty; i++) {
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
     await tester.pump(const Duration(milliseconds: 16));
   }
   expect(input, findsOneWidget);

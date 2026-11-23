@@ -47,22 +47,26 @@ class _NotesScreenState extends ConsumerState<NotesScreen> {
   @override
   Widget build(BuildContext context) {
     final list = _buildNotes(context);
-    final unavailable = ref.watch(noteStoreProvider).unreadableNoteCount(
-      ref.watch(visibleVaultsProvider).map((vault) => vault.id),
-    );
+    final unavailable = ref
+        .watch(noteStoreProvider)
+        .unreadableNoteCount(
+          ref.watch(visibleVaultsProvider).map((vault) => vault.id),
+        );
     if (unavailable == 0) return list;
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.all(12),
-          child: Text(context.strings.localized(
-            en: 'Some notes ($unavailable) could not be opened. Their stored data has been kept.',
-            ja: '読み込めないメモが $unavailable 件あります。保存データは保持しています。',
-            zh: '有 $unavailable 条备忘录无法打开，已保留其存储数据。',
-            ko: '메모 $unavailable개를 열 수 없습니다. 저장된 데이터는 유지됩니다.',
-            es: 'No se pudieron abrir $unavailable notas. Se conservaron sus datos.',
-            de: '$unavailable Notizen konnten nicht geöffnet werden. Ihre Daten bleiben erhalten.',
-          )),
+          child: Text(
+            context.strings.localized(
+              en: 'Some notes ($unavailable) could not be opened. Their stored data has been kept.',
+              ja: '読み込めないメモが $unavailable 件あります。保存データは保持しています。',
+              zh: '有 $unavailable 条备忘录无法打开，已保留其存储数据。',
+              ko: '메모 $unavailable개를 열 수 없습니다. 저장된 데이터는 유지됩니다.',
+              es: 'No se pudieron abrir $unavailable notas. Se conservaron sus datos.',
+              de: '$unavailable Notizen konnten nicht geöffnet werden. Ihre Daten bleiben erhalten.',
+            ),
+          ),
         ),
         Expanded(child: list),
       ],

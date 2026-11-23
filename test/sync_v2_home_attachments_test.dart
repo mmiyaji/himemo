@@ -119,7 +119,10 @@ void main() {
           richBlocks: const [],
         ),
       );
-      expect((await drafts.load(privateId))?.snapshot.quickContent, 'private draft');
+      expect(
+        (await drafts.load(privateId))?.snapshot.quickContent,
+        'private draft',
+      );
       workspace.lockPrivate();
       expect(await drafts.load(privateId), isNull);
       await expectLater(

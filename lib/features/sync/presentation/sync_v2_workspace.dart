@@ -99,7 +99,8 @@ final syncV2WorkspaceProvider = Provider<SyncV2WorkspaceController>((ref) {
       installationId: _syncV2AdminInstallationId,
     ),
     supported:
-        isDeviceLocal || (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS),
+        isDeviceLocal ||
+        (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS),
     automaticSync: !isDeviceLocal,
   );
   // Home's admin controller reads this provider. Listening to that controller

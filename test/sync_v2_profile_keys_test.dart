@@ -105,7 +105,10 @@ void main() {
     };
     expect(SyncV2WrappedProfileKey.legacyAdminOnlyProfileId(legacy), 'p');
     expect(SyncV2WrappedProfileKey.legacyAdminOnlyProfileId(valid), isNull);
-    expect(() => SyncV2WrappedProfileKey.fromJson(legacy), throwsFormatException);
+    expect(
+      () => SyncV2WrappedProfileKey.fromJson(legacy),
+      throwsFormatException,
+    );
     for (final invalid in [
       {...legacy, 'extra': true},
       {...legacy, 'adminWrap': 'broken'},

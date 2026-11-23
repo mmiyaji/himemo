@@ -467,21 +467,31 @@ void main() {
     );
   }
 
-  test('retry keeps a failure when its local record cannot be requeued', () async {
-    const id = 'missing-local-history';
-    await inbox.quarantinePublication(
-      generationId: generationId,
-      publication: (id: id, encryptedHeader: 'missing', encryptedPayload: null),
-      reason: 'record_collision',
-    );
+  test(
+    'retry keeps a failure when its local record cannot be requeued',
+    () async {
+      const id = 'missing-local-history';
+      await inbox.quarantinePublication(
+        generationId: generationId,
+        publication: (
+          id: id,
+          encryptedHeader: 'missing',
+          encryptedPayload: null,
+        ),
+        reason: 'record_collision',
+      );
 
-    await inbox.retryPublication(generationId: generationId, recordId: id);
+      await inbox.retryPublication(generationId: generationId, recordId: id);
 
-    expect(await inbox.readOutbox(generationId: generationId, limit: 1), isEmpty);
-    final failure = (await inbox.readFailures(generationId)).single;
-    expect(failure.id, id);
-    expect(failure.phase, 'publication');
-  });
+      expect(
+        await inbox.readOutbox(generationId: generationId, limit: 1),
+        isEmpty,
+      );
+      final failure = (await inbox.readFailures(generationId)).single;
+      expect(failure.id, id);
+      expect(failure.phase, 'publication');
+    },
+  );
 
   test('retryPublication does not requeue acknowledged history', () async {
     final change = SyncV2Change(

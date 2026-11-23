@@ -4255,7 +4255,8 @@ class NoteEditorDraftStore {
     final key = await _keyForVault(vaultId);
     if (key == null) return null;
     final prefs = await SharedPreferences.getInstance();
-    final candidates = <({String storageKey, String ciphertext, int updated})>[];
+    final candidates =
+        <({String storageKey, String ciphertext, int updated})>[];
     for (final storageKey in prefs.getKeys().where(_isDraftKey)) {
       final envelope = _envelope(prefs, storageKey);
       if (envelope != null && (envelope['vaultId'] ?? 'everyday') == vaultId) {
@@ -4305,15 +4306,20 @@ class NoteEditorDraftStore {
           payload: snapshot.toJson(),
           secretKey: key,
         );
-        if (oldKey != null && !identical(await _keyForVault(oldVaultId), oldKey)) return;
+        if (oldKey != null &&
+            !identical(await _keyForVault(oldVaultId), oldKey))
+          return;
         if (!identical(await _keyForVault(snapshot.vaultId), key)) return;
-        await prefs.setString(storageKey, jsonEncode({
-          'version': _envelopeVersion,
-          'vaultId': snapshot.vaultId,
-          'keyScope': 'profile',
-          'updated': DateTime.now().microsecondsSinceEpoch,
-          'encryptedPayload': encryptedPayload,
-        }));
+        await prefs.setString(
+          storageKey,
+          jsonEncode({
+            'version': _envelopeVersion,
+            'vaultId': snapshot.vaultId,
+            'keyScope': 'profile',
+            'updated': DateTime.now().microsecondsSinceEpoch,
+            'encryptedPayload': encryptedPayload,
+          }),
+        );
       });
 
   Future<void> clear(String storageKey) => _serial(() async {

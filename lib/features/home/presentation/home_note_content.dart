@@ -1746,7 +1746,9 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     if (unlockedVaultId != null) {
       return unlockedVaultId;
     }
-    final lastVaultId = ref.read(lastNoteEditorSettingsControllerProvider).vaultId;
+    final lastVaultId = ref
+        .read(lastNoteEditorSettingsControllerProvider)
+        .vaultId;
     return ref.read(accessiblePrivateVaultIdsProvider).contains(lastVaultId)
         ? lastVaultId
         : 'everyday';
@@ -1779,7 +1781,8 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     if (_draftRestoreSnackBarActive) {
       _scaffoldMessenger?.hideCurrentSnackBar();
     }
-    final shouldKeepDraft = !_saved && widget.note == null && _draftReady && _hasDraftContent;
+    final shouldKeepDraft =
+        !_saved && widget.note == null && _draftReady && _hasDraftContent;
     if (shouldKeepDraft && _selectedVaultId != null) {
       unawaited(
         _saveDraft(
@@ -2383,10 +2386,16 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
           _privateTargetFor(vaultId, privateProfiles),
     ];
     final hasPrivateTargets = privateTargets.isNotEmpty;
-    final editorVaults = [widget.note?.vaultId, _selectedVaultId].whereType<String>();
+    final editorVaults = [
+      widget.note?.vaultId,
+      _selectedVaultId,
+    ].whereType<String>();
     final wasLocked = _editorLocked;
-    _editorLocked = editorVaults.any((id) =>
-        isPrivateVaultId(id) && !privateTargets.any((vault) => vault.id == id));
+    _editorLocked = editorVaults.any(
+      (id) =>
+          isPrivateVaultId(id) &&
+          !privateTargets.any((vault) => vault.id == id),
+    );
     if (_editorLocked) {
       if (!wasLocked) {
         final sheet = ModalRoute.of(context);
@@ -3503,7 +3512,9 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
             captureLocation: _captureLocationEnabled,
           );
       if (!mounted || _editorLocked) return;
-      await ref.read(notesControllerProvider.notifier).upsert(note, editingBase: widget.note);
+      await ref
+          .read(notesControllerProvider.notifier)
+          .upsert(note, editingBase: widget.note);
       for (final filePath in _pendingAttachmentDeletes) {
         try {
           await attachmentStore.deleteAttachment(filePath);
@@ -3537,14 +3548,16 @@ class _NoteEditorSheetState extends ConsumerState<_NoteEditorSheet> {
     } on SyncV2StaleNote {
       if (mounted) {
         _showEditorSnackBar(
-          content: Text(context.strings.localized(
-            en: 'This note changed while you were editing. Copy your edits and reopen the latest version.',
-            ja: '編集中にメモが更新されました。編集内容をコピーして、最新のメモを開き直してください。',
-            zh: '编辑时笔记已更新。请复制编辑内容，重新打开最新版本。',
-            ko: '편집하는 동안 메모가 변경되었습니다. 편집 내용을 복사한 후 최신 버전을 다시 여세요.',
-            es: 'La nota cambió mientras la editabas. Copia tus cambios y vuelve a abrir la última versión.',
-            de: 'Die Notiz wurde während der Bearbeitung geändert. Kopiere deine Änderungen und öffne die aktuelle Version erneut.',
-          )),
+          content: Text(
+            context.strings.localized(
+              en: 'This note changed while you were editing. Copy your edits and reopen the latest version.',
+              ja: '編集中にメモが更新されました。編集内容をコピーして、最新のメモを開き直してください。',
+              zh: '编辑时笔记已更新。请复制编辑内容，重新打开最新版本。',
+              ko: '편집하는 동안 메모가 변경되었습니다. 편집 내용을 복사한 후 최신 버전을 다시 여세요.',
+              es: 'La nota cambió mientras la editabas. Copia tus cambios y vuelve a abrir la última versión.',
+              de: 'Die Notiz wurde während der Bearbeitung geändert. Kopiere deine Änderungen und öffne die aktuelle Version erneut.',
+            ),
+          ),
         );
       }
     } catch (error, stackTrace) {

@@ -82,11 +82,8 @@ class SyncV2NoteStore implements NoteStore {
   final _unreadableByVault = <String, int>{};
 
   @override
-  int unreadableNoteCount(Iterable<String> visibleVaultIds) =>
-      visibleVaultIds.fold(
-        0,
-        (count, id) => count + (_unreadableByVault[id] ?? 0),
-      );
+  int unreadableNoteCount(Iterable<String> visibleVaultIds) => visibleVaultIds
+      .fold(0, (count, id) => count + (_unreadableByVault[id] ?? 0));
 
   final _references = <String, List<SyncV2AttachmentReference>>{};
   // Editors may retain a local draft path after a successful save. Only publish

@@ -194,13 +194,17 @@ void main() {
         .unlock();
     expect(workspace.adminUnlocked, isTrue);
     expect(workspace.legacyProfileCount, 1);
-    expect(workspace.noteStoreSession!.profiles.keys,
-        unorderedEquals([normal.profileId, currentId]));
+    expect(
+      workspace.noteStoreSession!.profiles.keys,
+      unorderedEquals([normal.profileId, currentId]),
+    );
     harness.container.read(adminModeSessionControllerProvider.notifier).lock();
     expect(workspace.legacyProfileCount, 0);
     await workspace.unlockPrivate('9876');
-    expect(workspace.noteStoreSession!.profiles.keys,
-        unorderedEquals([normal.profileId, currentId]));
+    expect(
+      workspace.noteStoreSession!.profiles.keys,
+      unorderedEquals([normal.profileId, currentId]),
+    );
     final preserved = await workspace.repository.readNote(
       generationId: session.generationId,
       profileId: normal.profileId,

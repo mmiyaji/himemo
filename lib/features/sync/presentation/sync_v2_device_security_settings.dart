@@ -640,10 +640,12 @@ class _DeviceSecurityState extends ConsumerState<SyncV2DeviceSecuritySettings>
               [action('再試行', 'Retry', (_) => controller.initialize())],
             );
           }
-          return Text(t(
-            'メモはこの端末に暗号化して保存されます。Androidのクラウド同期には対応していません。',
-            'Notes are encrypted on this device. Cloud sync is unavailable on Android.',
-          ));
+          return Text(
+            t(
+              'メモはこの端末に暗号化して保存されます。Androidのクラウド同期には対応していません。',
+              'Notes are encrypted on this device. Cloud sync is unavailable on Android.',
+            ),
+          );
         }
         if (!controller.registered) {
           return Column(

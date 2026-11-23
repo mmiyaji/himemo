@@ -91,7 +91,12 @@ class SyncV2ProfileCatalog {
       profileId: profileId,
       current: wrapped == null
           ? null
-          : SyncV2ProfileCatalogRecord(noteId, wrapped, body['name'] as String, heads),
+          : SyncV2ProfileCatalogRecord(
+              noteId,
+              wrapped,
+              body['name'] as String,
+              heads,
+            ),
     );
   }
 
@@ -222,9 +227,8 @@ class SyncV2ProfileCatalog {
   Future<Map<String, String>> conflictNames(SecretKey adminKey) async =>
       (await adminCatalogIssues(adminKey)).conflictNames;
 
-  Future<({Map<String, String> conflictNames, int legacyCount})> adminCatalogIssues(
-    SecretKey adminKey,
-  ) async {
+  Future<({Map<String, String> conflictNames, int legacyCount})>
+  adminCatalogIssues(SecretKey adminKey) async {
     final catalog = await _read();
     final result = <String, String>{};
     for (final conflict in catalog.conflicts) {

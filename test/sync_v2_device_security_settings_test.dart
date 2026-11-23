@@ -59,8 +59,13 @@ Future<SyncV2WorkspaceController> workspace({
       headersStaged: false,
       hasMoreHeaders: false,
       downloadedPayloads: 0,
-      publishedChanges: writer == null ? 0 : await SyncV2Publisher(writer, inbox)
-          .publishPage(generationId: controller.generationId!, limit: 50, stopOnQuarantine: true),
+      publishedChanges: writer == null
+          ? 0
+          : await SyncV2Publisher(writer, inbox).publishPage(
+              generationId: controller.generationId!,
+              limit: 50,
+              stopOnQuarantine: true,
+            ),
       errors: <String>[],
     ),
     supported: true,
@@ -75,48 +80,70 @@ Future<SyncV2WorkspaceController> workspace({
 }
 
 void main() {
-  testWidgets('quarantined upload blocks completion until retried from settings', (
-    tester,
-  ) async {
-    final transport = _UploadTransport();
-    final controller = (await tester.runAsync(() => workspace(writer: transport)))!;
-    addTearDown(controller.dispose);
-    await tester.runAsync(() async {
-      await controller.syncNow();
-      final completed = controller.lastSyncCompletedAt!;
-      await controller.saveNote(title: 'Not published yet', body: 'Local note');
-      transport.reject = true;
-      await expectLater(controller.syncNow(), throwsA(isA<SyncV2WorkspaceException>()));
-      expect(controller.syncError, 'publication_blocked');
-      expect(controller.lastSyncCompletedAt, completed);
-      final attempts = transport.attempts.length;
-      transport.reject = false;
-      await expectLater(controller.syncNow(), throwsA(isA<SyncV2WorkspaceException>()));
-      expect(transport.attempts.length, attempts);
-      expect(controller.lastSyncCompletedAt, completed);
-    });
-    final blockedId = controller.failures.singleWhere((f) => f.phase == 'publication').id;
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [syncV2WorkspaceProvider.overrideWithValue(controller)],
-        child: const MaterialApp(home: Scaffold(body: SingleChildScrollView(
-          child: SyncV2DeviceSecuritySettings(),
-        ))),
-      ),
-    );
-    expect(find.textContaining('An upload failed'), findsOneWidget);
-    await tester.runAsync(() async {
-      await tester.tap(find.text('Retry sync'));
-      for (var i = 0; i < 200 && (controller.syncError != null || controller.busy); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-      }
-    });
-    await tester.pumpAndSettle();
-    expect(controller.syncError, isNull);
-    expect(controller.failures, isEmpty);
-    expect(transport.attempts.where((id) => id == blockedId), hasLength(2));
-    expect(find.textContaining('Last synced'), findsOneWidget);
-  });
+  testWidgets(
+    'quarantined upload blocks completion until retried from settings',
+    (tester) async {
+      final transport = _UploadTransport();
+      final controller = (await tester.runAsync(
+        () => workspace(writer: transport),
+      ))!;
+      addTearDown(controller.dispose);
+      await tester.runAsync(() async {
+        await controller.syncNow();
+        final completed = controller.lastSyncCompletedAt!;
+        await controller.saveNote(
+          title: 'Not published yet',
+          body: 'Local note',
+        );
+        transport.reject = true;
+        await expectLater(
+          controller.syncNow(),
+          throwsA(isA<SyncV2WorkspaceException>()),
+        );
+        expect(controller.syncError, 'publication_blocked');
+        expect(controller.lastSyncCompletedAt, completed);
+        final attempts = transport.attempts.length;
+        transport.reject = false;
+        await expectLater(
+          controller.syncNow(),
+          throwsA(isA<SyncV2WorkspaceException>()),
+        );
+        expect(transport.attempts.length, attempts);
+        expect(controller.lastSyncCompletedAt, completed);
+      });
+      final blockedId = controller.failures
+          .singleWhere((f) => f.phase == 'publication')
+          .id;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [syncV2WorkspaceProvider.overrideWithValue(controller)],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SyncV2DeviceSecuritySettings(),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('An upload failed'), findsOneWidget);
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Retry sync'));
+        for (
+          var i = 0;
+          i < 200 && (controller.syncError != null || controller.busy);
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      });
+      await tester.pumpAndSettle();
+      expect(controller.syncError, isNull);
+      expect(controller.failures, isEmpty);
+      expect(transport.attempts.where((id) => id == blockedId), hasLength(2));
+      expect(find.textContaining('Last synced'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'first-time setup stays in settings and requires recovery acknowledgement',
